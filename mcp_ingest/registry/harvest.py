@@ -36,6 +36,36 @@ def write_json(path: Path, obj: Any) -> None:
     path.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _without_run_stamp(obj: Any) -> Any:
+    """The manifest minus harvest.last_seen_at, which changes on every run."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("harvest"), dict):
+        return obj
+    out = dict(obj)
+    out["harvest"] = {k: v for k, v in obj["harvest"].items() if k != "last_seen_at"}
+    return out
+
+
+def write_manifest(path: Path, obj: dict[str, Any]) -> bool:
+    """Write a harvested manifest unless only its run timestamp would change.
+
+    Every manifest carries harvest.last_seen_at = <time of this run>. Writing
+    it unconditionally rewrote all ~480k catalog files on every weekly sync:
+    GitHub then timed out creating the pull request, and the repository grew
+    by a full copy of the catalog each week. An unchanged manifest now keeps
+    its file (and its earlier last_seen_at); seen_in_latest_run still says it
+    was present. Returns True when the file was written.
+    """
+    if path.exists():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            old = None
+        if old is not None and _without_run_stamp(old) == _without_run_stamp(obj):
+            return False
+    write_json(path, obj)
+    return True
+
+
 def group_and_variant(manifest: dict[str, Any]) -> tuple[str, str]:
     """
     Determine deterministic group and variant names for manifest.
@@ -146,7 +176,7 @@ def harvest_registry(
                 dest = folder / "manifest.json"
 
                 # Write manifest
-                write_json(dest, m)
+                write_manifest(dest, m)
 
                 # Calculate relative path for index
                 rel = str(dest.relative_to(out_dir)).replace("\\", "/")
@@ -179,7 +209,7 @@ def harvest_registry(
                     if tool is not None:
                         t_group, t_variant = group_and_variant(tool)
                         t_dest = tools_dir / t_group / t_variant / "manifest.json"
-                        write_json(t_dest, tool)
+                        write_manifest(t_dest, tool)
                         t_rel = str(t_dest.relative_to(out_dir)).replace("\\", "/")
                         items.append(
                             {
@@ -202,7 +232,7 @@ def harvest_registry(
                     if agent is not None:
                         a_group, a_variant = group_and_variant(agent)
                         a_dest = agents_dir / a_group / a_variant / "manifest.json"
-                        write_json(a_dest, agent)
+                        write_manifest(a_dest, agent)
                         a_rel = str(a_dest.relative_to(out_dir)).replace("\\", "/")
                         items.append(
                             {
