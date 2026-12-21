@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -64,6 +65,89 @@ def write_manifest(path: Path, obj: dict[str, Any]) -> bool:
             return False
     write_json(path, obj)
     return True
+
+
+def _version_key(version: Any) -> tuple:
+    """Order versions numerically where possible ("1.10.0" > "1.9.2")."""
+    parts = re.split(r"[.\-+_]", str(version or "").lstrip("vV"))
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in parts if p != "")
+
+
+def _content_hash(obj: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(_without_run_stamp(obj), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def manifest_rank(obj: dict[str, Any]) -> tuple:
+    """Deterministic preference when several registry entries map to one folder.
+
+    The folder name does not include the version, so different versions (or
+    re-publications) of a server land on the same path within one run. The
+    highest version wins, then the latest publication time, then the content
+    hash, so the result never depends on the order the registry returns
+    entries in.
+    """
+    prov = obj.get("provenance") or {}
+    published = str(prov.get("published_at") or prov.get("updated_at") or "")
+    return (_version_key(obj.get("version")), published, _content_hash(obj))
+
+
+class ManifestWriter:
+    """Writes each manifest path once per run, with the deterministic winner.
+
+    * An unchanged manifest (only harvest.last_seen_at differs) keeps its file.
+    * When several candidates target one path, the highest manifest_rank wins
+      regardless of arrival order; a lower-ranked later candidate is ignored.
+    * If an earlier candidate in this run overwrote the file and the final
+      winner equals what was there before the run, the original bytes are put
+      back, so the file shows no change at all.
+
+    Memory stays small: a rank and a hash per path, plus the original bytes of
+    files actually displaced during the run.
+    """
+
+    def __init__(self) -> None:
+        self._rank: dict[str, tuple] = {}
+        self._orig_hash: dict[str, str | None] = {}
+        self._current_hash: dict[str, str | None] = {}
+        self._displaced: dict[str, bytes] = {}
+        self.written = 0
+        self.unchanged = 0
+
+    def winner_rank(self, path: Path) -> tuple | None:
+        return self._rank.get(str(path))
+
+    def write(self, path: Path, obj: dict[str, Any]) -> bool:
+        key = str(path)
+        rank = manifest_rank(obj)
+        if key in self._rank and rank <= self._rank[key]:
+            return False                       # an equal or better candidate already won
+        if key not in self._rank:              # first time this run: remember the original
+            orig = None
+            if path.exists():
+                try:
+                    orig = _content_hash(json.loads(path.read_text(encoding="utf-8")))
+                except Exception:
+                    orig = None
+            self._orig_hash[key] = orig
+            self._current_hash[key] = orig
+        self._rank[key] = rank
+        new = rank[2]
+        if new == self._current_hash[key]:
+            self.unchanged += 1
+            return False
+        if new == self._orig_hash[key] and key in self._displaced:
+            path.write_bytes(self._displaced.pop(key))   # back to the untouched original
+            self._current_hash[key] = new
+            self.unchanged += 1
+            return False
+        if self._current_hash[key] == self._orig_hash[key] and path.exists() and key not in self._displaced:
+            self._displaced[key] = path.read_bytes()
+        write_json(path, obj)
+        self._current_hash[key] = new
+        self.written += 1
+        return True
 
 
 def group_and_variant(manifest: dict[str, Any]) -> tuple[str, str]:
@@ -146,6 +230,7 @@ def harvest_registry(
     agents_dir = out_dir / "agents"
 
     items: list[dict[str, Any]] = []
+    writer = ManifestWriter()
     manifests_active: list[str] = []
     server_count = 0
     manifest_count = 0
@@ -176,7 +261,7 @@ def harvest_registry(
                 dest = folder / "manifest.json"
 
                 # Write manifest
-                write_manifest(dest, m)
+                writer.write(dest, m)
 
                 # Calculate relative path for index
                 rel = str(dest.relative_to(out_dir)).replace("\\", "/")
@@ -185,6 +270,7 @@ def harvest_registry(
                 items.append(
                     {
                         "type": "mcp_server",
+                        "_rank": manifest_rank(m),
                         "id": m["id"],
                         "name": m.get("name"),
                         "version": m.get("version"),
@@ -209,11 +295,12 @@ def harvest_registry(
                     if tool is not None:
                         t_group, t_variant = group_and_variant(tool)
                         t_dest = tools_dir / t_group / t_variant / "manifest.json"
-                        write_manifest(t_dest, tool)
+                        writer.write(t_dest, tool)
                         t_rel = str(t_dest.relative_to(out_dir)).replace("\\", "/")
                         items.append(
                             {
                                 "type": "tool",
+                                "_rank": manifest_rank(tool),
                                 "id": tool["id"],
                                 "name": tool.get("name"),
                                 "version": tool.get("version"),
@@ -232,11 +319,12 @@ def harvest_registry(
                     if agent is not None:
                         a_group, a_variant = group_and_variant(agent)
                         a_dest = agents_dir / a_group / a_variant / "manifest.json"
-                        write_manifest(a_dest, agent)
+                        writer.write(a_dest, agent)
                         a_rel = str(a_dest.relative_to(out_dir)).replace("\\", "/")
                         items.append(
                             {
                                 "type": "agent",
+                                "_rank": manifest_rank(agent),
                                 "id": agent["id"],
                                 "name": agent.get("name"),
                                 "version": agent.get("version"),
@@ -254,19 +342,16 @@ def harvest_registry(
             log.error("Failed to process server %s: %s", server_name, e, exc_info=True)
             continue
 
-    # Dedupe items by manifest_path (latest wins based on version)
-    # This fixes the issue where multiple server versions point to the same manifest
+    # Several registry entries can map to one manifest path. Keep the same
+    # winner as ManifestWriter (highest manifest_rank) so the index row and
+    # the file on disk always describe the same version.
     items_by_path: dict[str, dict[str, Any]] = {}
     for item in items:
         path = item["manifest_path"]
-        if path not in items_by_path:
+        if path not in items_by_path or item["_rank"] > items_by_path[path]["_rank"]:
             items_by_path[path] = item
-        else:
-            # Keep the item with the higher version (semantic version comparison would be better)
-            existing_version = items_by_path[path].get("version") or ""
-            new_version = item.get("version") or ""
-            if new_version >= existing_version:
-                items_by_path[path] = item
+    for item in items_by_path.values():
+        item.pop("_rank", None)
 
     deduped_items = list(items_by_path.values())
 
@@ -323,5 +408,6 @@ def harvest_registry(
     index_path = out_dir / "index.json"
     write_json(index_path, index)
 
+    log.info("Manifests written: %d, unchanged: %d", writer.written, writer.unchanged)
     log.info("Wrote index to: %s", index_path)
     return index_path
