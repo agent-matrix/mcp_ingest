@@ -12,9 +12,9 @@ import pytest
 
 from mcp_ingest.registry.normalize import (
     normalize_registry_server,
+    render_arguments,
     to_stdio_exec,
 )
-
 
 # ---------- to_stdio_exec ----------
 
@@ -38,7 +38,7 @@ def test_to_stdio_exec_pypi_without_runtime_hint_infers_uvx() -> None:
 def test_to_stdio_exec_oci_without_runtime_hint_infers_docker_with_tag() -> None:
     pkg = {"registryType": "oci", "identifier": "ghcr.io/org/img", "version": "1.2.3"}
     assert to_stdio_exec(pkg) == {
-        "cmd": ["docker", "ghcr.io/org/img:1.2.3"],
+        "cmd": ["docker", "run", "-i", "--rm", "ghcr.io/org/img:1.2.3"],
         "env": {},
     }
 
@@ -65,6 +65,63 @@ def test_to_stdio_exec_runtime_arguments_are_preserved_before_identifier() -> No
         "cmd": ["uvx", "--from", "git+https://example/x", "mcp-tool==9.9.9"],
         "env": {},
     }
+
+
+GITHUB_IMAGE = "ghcr.io/github/github-mcp-server"
+TOKEN = {"type": "named", "name": "-e", "value": "GITHUB_PERSONAL_ACCESS_TOKEN={token}"}
+
+
+def test_docker_arguments_become_words_and_the_repeated_image_is_dropped() -> None:
+    """io.github.github/github-mcp-server 0.20.2: the CLI could not install it."""
+    pkg = {
+        "registryType": "oci",
+        "identifier": f"{GITHUB_IMAGE}:0.20.2",
+        "runtimeArguments": [
+            {"type": "positional", "value": "run", "isRequired": True},
+            {"type": "named", "name": "-i", "format": "boolean", "value": "true"},
+            {"type": "named", "name": "--rm", "format": "boolean", "value": "true"},
+            {**TOKEN, "variables": {"token": {"isRequired": True, "isSecret": True}}},
+            {"type": "positional", "value": GITHUB_IMAGE, "valueHint": "image_name"},
+        ],
+    }
+    assert to_stdio_exec(pkg)["cmd"] == [
+        "docker", "run", "-i", "--rm",
+        "-e", "GITHUB_PERSONAL_ACCESS_TOKEN={token}",
+        f"{GITHUB_IMAGE}:0.20.2",
+    ]  # fmt: skip
+
+
+def test_docker_run_is_added_and_an_optional_secret_is_left_out() -> None:
+    """io.github.github/github-mcp-server 2.4.2 omits run, -i and --rm."""
+    pkg = {
+        "registryType": "oci",
+        "identifier": f"{GITHUB_IMAGE}:2.4.2",
+        "runtimeArguments": [
+            {"type": "named", "name": "-p", "value": "127.0.0.1:8085:8085"},
+            {**TOKEN, "variables": {"token": {"isSecret": True}}},
+        ],
+    }
+    assert to_stdio_exec(pkg)["cmd"] == [
+        "docker", "run", "-i", "--rm", "-p", "127.0.0.1:8085:8085", f"{GITHUB_IMAGE}:2.4.2",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "arg, words",
+    [
+        ("-y", ["-y"]),
+        ({"type": "named", "name": "-y"}, ["-y"]),
+        ({"type": "named", "name": "--from", "value": "pkg"}, ["--from", "pkg"]),
+        ({"type": "named", "name": "-q", "format": "boolean", "value": "false"}, []),
+        ({"type": "positional", "valueHint": "path", "isRequired": True}, ["{path}"]),
+        ({"type": "positional", "valueHint": "path"}, []),
+        ({"type": "named", "name": "--dir", "valueHint": "path", "isRequired": True}, ["--dir", "{path}"]),
+        ({"type": "positional", "value": "p={p}", "variables": {"p": {"default": "80"}}}, ["p=80"]),
+        (None, []),
+    ],
+)
+def test_render_arguments(arg, words) -> None:
+    assert render_arguments([arg]) == words
 
 
 def test_to_stdio_exec_no_version_falls_back_to_unpinned_command() -> None:

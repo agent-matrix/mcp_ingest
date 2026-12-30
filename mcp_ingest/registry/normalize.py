@@ -89,6 +89,69 @@ def build_lifecycle(status: str, reason: str | None = None) -> dict[str, Any]:
     return lifecycle
 
 
+def _fill(text: str, variables: Any) -> str | None:
+    """Put known values into ``{name}`` placeholders.
+
+    A required placeholder without a value stays visible, because the user has to
+    fill it in. None means that an optional one has no value: leave the argument out.
+    """
+    for name, spec in (variables if isinstance(variables, dict) else {}).items():
+        mark = "{" + str(name) + "}"
+        if mark not in text:
+            continue
+        spec = spec if isinstance(spec, dict) else {}
+        value = spec.get("value", spec.get("default"))
+        if value not in (None, ""):
+            text = text.replace(mark, str(value))
+        elif not spec.get("isRequired"):
+            return None
+    return text
+
+
+def render_arguments(args: Any) -> list[str]:
+    """Registry argument objects as plain command-line words."""
+    out: list[str] = []
+    for arg in args if isinstance(args, list) else []:
+        if isinstance(arg, str):
+            out.append(arg)
+            continue
+        if not isinstance(arg, dict):
+            continue
+        name = str(arg.get("name") or "")
+        named = arg.get("type") == "named" and bool(name)
+        value = arg.get("value", arg.get("default"))
+        if named and str(arg.get("format") or "") == "boolean":
+            if str(value if value is not None else arg.get("isRequired", False)).lower() == "true":
+                out.append(name)
+            continue
+        if value in (None, ""):
+            hint = arg.get("valueHint") or ("" if named else name)
+            if named and not hint:
+                out.append(name)  # a bare flag such as -y
+            elif arg.get("isRequired"):
+                out += ([name] if named else []) + ["{" + str(hint or "value") + "}"]
+            continue
+        text = _fill(str(value), arg.get("variables"))
+        if text is not None:
+            out += ([name] if named else []) + [text]
+    return out
+
+
+def _has_tag(image: str) -> bool:
+    return "@" in image or ":" in image.rsplit("/", 1)[-1]
+
+
+def _docker_command(rt: str, args: list[str], image: str) -> list[str]:
+    """``docker run -i --rm <options> <image>``; -i because MCP talks over stdin."""
+    if args[:1] == ["run"]:
+        args = args[1:]
+    # Some publishers repeat the image, without its tag, as the last argument.
+    if args and args[-1] in (image, image.rsplit("@", 1)[0], image.rsplit(":", 1)[0]):
+        args = args[:-1]
+    flags = [f for f in ("-i", "--rm") if f not in args]
+    return [rt, "run", *flags, *args, image]
+
+
 def to_stdio_exec(pkg: dict[str, Any]) -> dict[str, Any] | None:
     """
     Convert registry package to exec command for STDIO transport.
@@ -110,7 +173,7 @@ def to_stdio_exec(pkg: dict[str, Any]) -> dict[str, Any] | None:
     if not rt:
         rt = RUNTIME_HINT_BY_TYPE.get(reg_type, "")
 
-    args = pkg.get("runtimeArguments") or []
+    args = render_arguments(pkg.get("runtimeArguments"))
     ident = pkg.get("identifier")
     ver = pkg.get("version")
 
@@ -118,6 +181,9 @@ def to_stdio_exec(pkg: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     sep = VERSION_SEP_BY_TYPE.get(reg_type, "==")
+    if reg_type in ("oci", "docker") and rt in ("docker", "podman"):
+        image = str(ident) if _has_tag(str(ident)) or not ver else f"{ident}:{ver}"
+        return {"cmd": _docker_command(rt, args, image), "env": {}}
     if ver:
         return {"cmd": [rt, *args, f"{ident}{sep}{ver}"], "env": {}}
     return {"cmd": [rt, *args, str(ident)], "env": {}}
