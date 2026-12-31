@@ -7,7 +7,7 @@ from ..utils.sse import ensure_sse, strip_trailing_slash
 __all__ = ["build_manifest"]
 
 REQUIRED_TOP = ("type", "id", "name", "version")
-AllowedTransport = Literal["SSE", "STDIO", "WS"]
+AllowedTransport = Literal["SSE", "STDIO", "WS", "STREAMABLE-HTTP"]
 
 
 def build_manifest(
@@ -33,7 +33,7 @@ def build_manifest(
     """Construct a valid *mcp_server* manifest, with transport-aware server block.
 
     Changes vs MVP:
-      • Supports server.transport in {"SSE", "STDIO", "WS"}.
+      • Supports server.transport in {"SSE", "STDIO", "WS", "STREAMABLE-HTTP"}.
       • If transport=="SSE", normalize `server_url` to `/sse`.
       • If transport=="STDIO", require an `exec` block (no URL).
       • If transport=="WS", keep URL as-is (do not force `/sse`).
@@ -45,8 +45,8 @@ def build_manifest(
         raise ValueError("server_name is required")
 
     transport = (transport or "SSE").upper()  # type: ignore[assignment]
-    if transport not in {"SSE", "STDIO", "WS"}:
-        raise ValueError("transport must be one of: 'SSE', 'STDIO', 'WS'")
+    if transport not in {"SSE", "STDIO", "WS", "STREAMABLE-HTTP"}:
+        raise ValueError("transport must be one of: 'SSE', 'STDIO', 'WS', 'STREAMABLE-HTTP'")
 
     ent_id = entity_id or f"{server_name}-agent"
     ent_name = entity_name or server_name.replace("-", " ").title()
@@ -67,6 +67,11 @@ def build_manifest(
         # no exec for SSE
         if exec_cmd:
             raise ValueError("exec_cmd is not allowed when transport='SSE'")
+
+    elif transport == "STREAMABLE-HTTP":
+        if not server_url or exec_cmd:
+            raise ValueError("STREAMABLE-HTTP requires an endpoint and no executable")
+        server_block["url"] = server_url
 
     elif transport == "WS":
         if not server_url:
@@ -160,10 +165,10 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
         raise ValueError("manifest.mcp_registration.server must be an object")
 
     transport = server.get("transport")
-    if transport not in {"SSE", "STDIO", "WS"}:
-        raise ValueError("server.transport must be one of: 'SSE', 'STDIO', 'WS'")
+    if transport not in {"SSE", "STDIO", "WS", "STREAMABLE-HTTP"}:
+        raise ValueError("server.transport must be one of: 'SSE', 'STDIO', 'WS', 'STREAMABLE-HTTP'")
 
-    if transport in {"SSE", "WS"}:
+    if transport in {"SSE", "WS", "STREAMABLE-HTTP"}:
         if not server.get("url"):
             raise ValueError(f"server.url is required when transport='{transport}'")
         if transport == "SSE" and not str(server["url"]).endswith("/sse"):
