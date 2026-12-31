@@ -100,14 +100,61 @@ _AGENT_DESC_RE = re.compile(
 _TAG_STOPWORDS: frozenset[str] = frozenset(
     {
         # grammar
-        "the", "a", "an", "and", "or", "of", "for", "with", "to", "in", "on",
-        "is", "as", "from", "by", "via", "are", "be", "it", "that", "this",
-        "any", "all", "your", "you", "our", "us", "we", "they", "them",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "of",
+        "for",
+        "with",
+        "to",
+        "in",
+        "on",
+        "is",
+        "as",
+        "from",
+        "by",
+        "via",
+        "are",
+        "be",
+        "it",
+        "that",
+        "this",
+        "any",
+        "all",
+        "your",
+        "you",
+        "our",
+        "us",
+        "we",
+        "they",
+        "them",
         # marketing fluff
-        "use", "using", "easy", "simple", "fast", "quick", "powerful",
-        "best", "great", "new", "free", "open", "official", "powered",
+        "use",
+        "using",
+        "easy",
+        "simple",
+        "fast",
+        "quick",
+        "powerful",
+        "best",
+        "great",
+        "new",
+        "free",
+        "open",
+        "official",
+        "powered",
         # protocol/category names that are redundant given the type tab
-        "mcp", "server", "tool", "agent", "io", "github", "com", "ai", "app",
+        "mcp",
+        "server",
+        "tool",
+        "agent",
+        "io",
+        "github",
+        "com",
+        "ai",
+        "app",
     }
 )
 
@@ -376,7 +423,7 @@ def promote_to_tool(parent: dict[str, Any]) -> dict[str, Any] | None:
 
     title = parent.get("title") or _humanize(name)
     parent_registration = parent.get("mcp_registration") or {}
-    parent_server = (parent_registration.get("server") or {})
+    parent_server = parent_registration.get("server") or {}
     transport = parent_server.get("transport")
 
     install_url = _synthesize_install_url(parent)
@@ -453,7 +500,7 @@ def promote_to_agent(parent: dict[str, Any]) -> dict[str, Any] | None:
 
     title = parent.get("title") or _humanize(name)
     parent_registration = parent.get("mcp_registration") or {}
-    parent_server = (parent_registration.get("server") or {})
+    parent_server = parent_registration.get("server") or {}
     raw_transport = (parent_server.get("transport") or "STDIO").upper()
     schema_transport = _AGENT_TRANSPORT_MAP.get(raw_transport, "HTTP")
 
