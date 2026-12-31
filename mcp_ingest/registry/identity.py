@@ -21,6 +21,7 @@ VERSION = (
 )
 SLUG = r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+DEFAULT_REGISTRIES = {"npm": "https://registry.npmjs.org", "pypi": "https://pypi.org/simple"}
 
 
 class RejectedError(ValueError):
@@ -154,6 +155,7 @@ def normalize_source(raw: dict[str, Any]) -> Release:
     item = (packages or remotes)[0]
     _require(isinstance(item, dict), "transport", "expected object")
     if remotes:
+        _require(item.get("headers", []) == [], "remote.headers", "headers require separate review")
         transport = item.get("type") or item.get("transport")
         _require(
             transport in ("sse", "streamable-http")
@@ -174,6 +176,18 @@ def normalize_source(raw: dict[str, Any]) -> Release:
     )
     kind = item.get("registryType")
     _require(kind in ("npm", "pypi"), "package.registryType", "unsupported package")
+    # The emitted command carries only a version pin, with no custom index or endpoint.
+    registry = DEFAULT_REGISTRIES[kind]
+    _require(
+        item.get("registryBaseUrl", registry) in (registry, registry + "/"),
+        "package.registryBaseUrl",
+        "expected the default package registry",
+    )
+    _require(
+        item.get("transport", "stdio") in ("stdio", {"type": "stdio"}),
+        "package.transport",
+        "only stdio packages are supported",
+    )
     _require(
         not any(
             item.get(k) for k in ("runtimeArguments", "packageArguments", "environmentVariables")
