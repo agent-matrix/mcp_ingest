@@ -5,9 +5,10 @@ from typing import Any
 
 from .emit.manifest import build_manifest
 from .register.hub_client import HubClient
+from .registry.identity import export_catalog, normalize_source
 from .utils.io import write_json
 
-__all__ = ["describe", "autoinstall"]
+__all__ = ["describe", "autoinstall", "export_catalog", "normalize_source"]
 
 
 def describe(
