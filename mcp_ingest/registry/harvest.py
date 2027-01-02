@@ -122,8 +122,8 @@ class ManifestWriter:
         key = str(path)
         rank = manifest_rank(obj)
         if key in self._rank and rank <= self._rank[key]:
-            return False                       # an equal or better candidate already won
-        if key not in self._rank:              # first time this run: remember the original
+            return False  # an equal or better candidate already won
+        if key not in self._rank:  # first time this run: remember the original
             orig = None
             if path.exists():
                 try:
@@ -138,11 +138,15 @@ class ManifestWriter:
             self.unchanged += 1
             return False
         if new == self._orig_hash[key] and key in self._displaced:
-            path.write_bytes(self._displaced.pop(key))   # back to the untouched original
+            path.write_bytes(self._displaced.pop(key))  # back to the untouched original
             self._current_hash[key] = new
             self.unchanged += 1
             return False
-        if self._current_hash[key] == self._orig_hash[key] and path.exists() and key not in self._displaced:
+        if (
+            self._current_hash[key] == self._orig_hash[key]
+            and path.exists()
+            and key not in self._displaced
+        ):
             self._displaced[key] = path.read_bytes()
         write_json(path, obj)
         self._current_hash[key] = new
